@@ -43,6 +43,21 @@ export function startDevice(
   let stopped = false,
     probing = false;
   let coordination: CoordinationAdapter;
+  let activeConnection: DeviceConnection | undefined;
+  let gateway: Gateway;
+  let lastPresence = '';
+  const presenceKey = () =>
+    JSON.stringify({
+      availability: status.availability,
+      diagnostic: errorCode(status.diagnostic) ?? null,
+      interfaces: gateway
+        .statuses()
+        .map(({ name, availability, runtime_id }) => [name, availability, runtime_id]),
+    });
+  const syncPresence = () => {
+    if (stopped || !activeConnection) return;
+    if (presenceKey() !== lastPresence) activeConnection.sendHeartbeat();
+  };
   function createAppServer() {
     const adapter = new AppServerAdapter({
       cli: desktop.cli,
@@ -75,8 +90,10 @@ export function startDevice(
           kind: 'lifecycle',
           native: { method: 'runtime/ended' },
         });
+        syncPresence();
       },
     });
+    void adapter.initialized.then(syncPresence, () => {});
     events.registerRuntime(adapter.runtimeId);
     return adapter;
   }
@@ -100,6 +117,7 @@ export function startDevice(
     onState: (target) => {
       void tracker?.changed(target);
     },
+    onPresence: syncPresence,
   });
   tracker = new TurnTracker(
     native,
@@ -108,7 +126,7 @@ export function startDevice(
     resolveAttribution,
     coordination,
   );
-  const gateway = new Gateway({
+  gateway = new Gateway({
     connectionId: config.deviceId,
     events,
     tracker,
@@ -134,16 +152,35 @@ export function startDevice(
     identity,
     generation,
     observations,
-    execute: (operation, args) => gateway.execute(operation, args),
-    heartbeat: () => ({
-      availability: status.availability,
-      desktopVersion: status.desktopVersion,
-      interfaces: gateway.statuses().map(({ diagnostic: _diagnostic, ...presence }) => presence),
-    }),
+    execute: async (operation, args) => {
+      const result = await gateway.execute(operation, args);
+      if (operation === 'describe_methods') syncPresence();
+      return result;
+    },
+    heartbeat: () => {
+      const interfaces = gateway
+        .statuses()
+        .map(({ diagnostic: _diagnostic, ...presence }) => presence);
+      lastPresence = JSON.stringify({
+        availability: status.availability,
+        diagnostic: errorCode(status.diagnostic) ?? null,
+        interfaces: interfaces.map(({ name, availability, runtime_id }) => [
+          name,
+          availability,
+          runtime_id,
+        ]),
+      });
+      return {
+        availability: status.availability,
+        desktopVersion: status.desktopVersion,
+        interfaces,
+      };
+    },
     diagnostic: (relayDiagnostic) => {
       status = { ...status, relayDiagnostic };
     },
   });
+  activeConnection = connection;
   async function probe() {
     if (probing || stopped) return;
     probing = true;
@@ -151,7 +188,6 @@ export function startDevice(
       appServer = createAppServer();
       gateway.adapters.set('app_server', appServer);
     }
-    const previousHealth = `${status.availability}:${errorCode(status.diagnostic) ?? ''}`;
     try {
       // Probe the real caller, independently of method discovery.
       const response = readSchema.parse(
@@ -194,12 +230,8 @@ export function startDevice(
       };
     } finally {
       probing = false;
-      // The connection owns the periodic heartbeat. Publish only health transitions here.
-      if (
-        !stopped &&
-        `${status.availability}:${errorCode(status.diagnostic) ?? ''}` !== previousHealth
-      )
-        connection.sendHeartbeat();
+      // The connection owns the periodic heartbeat. Publish only presence transitions here.
+      syncPresence();
     }
   }
   async function stop(reason = 'signal') {

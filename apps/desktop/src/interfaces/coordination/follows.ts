@@ -109,7 +109,6 @@ export class Follows {
     const targets = [...this.follows.values()];
     this.follows.clear();
     for (const target of targets) this.options.onState?.(target);
-    this.options.onClear();
     if (!this.stopped) {
       this.emit(
         { method: 'runtime/ended', params: { diagnostic: errorValue(error) } },
@@ -118,6 +117,7 @@ export class Follows {
       this.runtimeId = randomUUID();
       this.options.events.registerRuntime(this.runtimeId);
     }
+    this.options.onClear();
   }
   async connect() {
     if (this.stopped) throw new BridgeError('COORDINATION_CLOSED');

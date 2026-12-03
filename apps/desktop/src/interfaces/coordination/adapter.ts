@@ -38,6 +38,7 @@ export class CoordinationAdapter implements Adapter {
     local: Pick<LocalOptions, 'native' | 'server'> & {
       capabilities: () => LocalCapabilities;
     };
+    onPresence?: () => void;
   };
   readonly following: Follows;
   readonly interactions: Interactions;
@@ -49,8 +50,14 @@ export class CoordinationAdapter implements Adapter {
     this.following = new Follows({
       ...options,
       onSnapshot: (...args) => this.interactions.observeState(...args),
-      onReady: () => this.localFollows.reset(true),
-      onClear: () => this.interactions.interactions.clear(),
+      onReady: () => {
+        this.localFollows.reset(true);
+        this.options.onPresence?.();
+      },
+      onClear: () => {
+        this.interactions.interactions.clear();
+        this.options.onPresence?.();
+      },
     });
     this.interactions = new Interactions(this.following, options.events, options.nativeCatalog);
   }

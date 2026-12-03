@@ -102,6 +102,7 @@ type Descendant = { id: string; parentThreadId: string | null };
 // an ambiguous native archive reply.
 export class LocalPermissions {
   readonly busy = new Set<string>();
+  private queue: Promise<void> = Promise.resolve();
   async update(
     native: NativeClient,
     server: Server,
@@ -127,9 +128,18 @@ export class LocalPermissions {
     const id = target.conversationId;
     if (this.busy.has(id)) throw new BridgeError('SETTINGS_CHANGE_IN_PROGRESS');
     this.busy.add(id);
+    // Archive/unarchive handoffs affect entire spawn subtrees, so serialize
+    // fallback settings changes across targets before snapshotting descendants.
+    const previous = this.queue;
+    let releaseQueue!: () => void;
+    this.queue = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
+    });
     try {
+      await previous;
       return await this.change(native, server, target, settings);
     } finally {
+      releaseQueue();
       this.busy.delete(id);
     }
   }
