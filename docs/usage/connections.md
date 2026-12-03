@@ -11,7 +11,7 @@ Use this guide before the first native operation, or after a connector restart i
 | --- | --- |
 | `app_tools` | Invoke the Codex desktop's tools, including creating or continuing desktop conversations |
 | `app_server` | Use an independent local App Server and its native methods |
-| `client_coordination` | Reach the actual desktop task owner for following, settings and interactions |
+| `client_coordination` | Follow desktop turn state, change supported settings and receive interactions. Discovery lists the capabilities available on this computer |
 
 3. Call `describe_methods` for that connection/interface. Read the method's current input/output schema and use the returned runtime identity. Do not substitute the independent App Server for a desktop-owned operation.
 4. Use `call` with the discovered connection, interface, runtime and method. Follow [conversations](conversations.md) for task dispatch or [results](results.md) for request IDs and completion checks.
@@ -27,6 +27,8 @@ For example, these are `describe_methods` arguments; replace `DEVICE_ID` with th
 ```
 
 `connection_id` selects the DotX entry point. Native `hostId` and `threadId` parameters select the target within that interface; they are not interchangeable with the device ID. After a connector restart, rediscover runtime IDs. For an unavailable `client_coordination` transport, `describe_methods` explicitly attempts reconnection; it does not restore native follows or subscriptions.
+
+When the native owner connection is unavailable, `describe_methods` can report `LOCAL_COORDINATION_FALLBACK` with a smaller method catalog. Use the listed methods to [change supported settings on an idle local chat](settings.md) or [receive and reply to async questions](answers.md) in the original chat. Blocking inputs and approvals remain in the desktop.
 
 ## Interpret additional connection information
 

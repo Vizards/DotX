@@ -93,16 +93,18 @@ export class TurnTracker {
       // Cross-host attribution is resolved by the DO at the target computer's connector.
       turnId ??= task.hostId === 'local' ? await this.resolveTurn(task) : null;
       if (!turnId) throw new BridgeError('TURN_ATTRIBUTION_PENDING');
-      await this.coordination.read(target(task));
-      return { observation: this.observe({ ...task, turnId }) };
+      const snapshot = await this.coordination.read(target(task));
+      return { observation: this.observe({ ...task, turnId }, snapshot) };
     } catch (error) {
       return {
         observation: { task_id: task.id, state: 'unknown', turnId, diagnostic: errorValue(error) },
       };
     }
   }
-  private observe(task: TrackedTask): TurnObservation {
-    const snapshot = this.coordination.current(target(task));
+  private observe(
+    task: TrackedTask,
+    snapshot = this.coordination.current(target(task)),
+  ): TurnObservation {
     const turn = snapshot?.turns.find((t) => t.turnId === task.turnId);
     if (!turn)
       return {

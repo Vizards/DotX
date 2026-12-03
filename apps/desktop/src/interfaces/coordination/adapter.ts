@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BridgeError } from '@dotx/shared/errors';
+import { BridgeError, errorValue } from '@dotx/shared/errors';
 import type { Call, NativeEvent, NativeResponse } from '@dotx/shared/wire/commands';
 import type { Adapter, Method } from '../adapter.ts';
 import {
@@ -12,6 +12,12 @@ import {
 } from './follows.ts';
 import { Interactions, responseMethods, planMethod, asyncMethod } from './interactions.ts';
 
+import { LocalFollows, type LocalOptions } from './local-follows.ts';
+import type { LocalCapabilities } from './local-thread.ts';
+import { fallbackSettingsJsonSchema, LocalPermissions } from './permissions.ts';
+
+const fallbackFollow = 'thread-stream-following-changed';
+const fallbackSettings = 'thread-follower-update-thread-settings';
 const targetSchema = z.object({
   hostId: z.string().min(1).default('local'),
   conversationId: z.string().min(1),
@@ -27,26 +33,56 @@ const objectSchema = (properties: Record<string, unknown>, required: string[]) =
   additionalProperties: false,
 });
 export class CoordinationAdapter implements Adapter {
-  readonly options: Omit<FollowOptions, 'onSnapshot' | 'onClear'> & { nativeCatalog: Method[] };
+  readonly options: Omit<FollowOptions, 'onSnapshot' | 'onClear' | 'onReady'> & {
+    nativeCatalog: Method[];
+    local: Pick<LocalOptions, 'native' | 'server'> & {
+      capabilities: () => LocalCapabilities;
+    };
+    onPresence?: () => void;
+  };
   readonly following: Follows;
   readonly interactions: Interactions;
+  readonly localFollows: LocalFollows;
+  readonly permissions = new LocalPermissions();
   constructor(options: CoordinationAdapter['options']) {
     this.options = options;
+    this.localFollows = new LocalFollows({ ...options, ...options.local });
     this.following = new Follows({
       ...options,
       onSnapshot: (...args) => this.interactions.observeState(...args),
-      onClear: () => this.interactions.interactions.clear(),
+      onReady: () => {
+        this.localFollows.reset(true);
+        this.options.onPresence?.();
+      },
+      onClear: () => {
+        this.interactions.interactions.clear();
+        this.options.onPresence?.();
+      },
     });
     this.interactions = new Interactions(this.following, options.events, options.nativeCatalog);
   }
   status() {
-    return this.following.status();
+    const status = this.following.status();
+    const { observe, settings } = this.options.local.capabilities();
+    if (this.following.ready || !(observe || settings)) return status;
+    return {
+      ...status,
+      availability: 'online' as const,
+      runtime_id: this.localFollows.runtimeId,
+      diagnostic: {
+        code: 'LOCAL_COORDINATION_FALLBACK',
+        native: errorValue(this.following.diagnostic),
+      },
+    };
   }
   current(target: FollowTarget) {
+    if (!this.following.ready) return this.localFollows.current(target);
     const state = this.following.follows.get(targetKey(target));
     return state?.state ? this.summary(state) : undefined;
   }
   async read(target: FollowTarget) {
+    if (!this.following.ready && this.options.local.capabilities().observe)
+      return this.localFollows.read(target, false);
     return this.summary(await this.following.snapshot(target));
   }
   decorateEvent(event: NativeEvent) {
@@ -60,9 +96,58 @@ export class CoordinationAdapter implements Adapter {
   }
   close() {
     this.following.close();
+    this.localFollows.reset(false);
   }
   async methods(): Promise<Method[]> {
-    await this.following.connect();
+    try {
+      await this.following.connect();
+    } catch (error) {
+      const caps = this.options.local.capabilities();
+      if (!(caps.observe || caps.settings)) throw error;
+      const localTarget = {
+        ...targetProperties,
+        hostId: { type: 'string', const: 'local', default: 'local' },
+      };
+      const methods: Method[] = [];
+      if (caps.observe)
+        methods.push(
+          {
+            name: fallbackFollow,
+            kind: 'request',
+            input_schema: objectSchema({ ...localTarget, following: { type: 'boolean' } }, [
+              'conversationId',
+              'following',
+            ]),
+            description:
+              'Local fallback. Follow an original desktop chat for turn status and async Ask notifications. Unfollow when finished. No blocking request handles or live permission snapshot.',
+          },
+          {
+            name: asyncMethod,
+            kind: 'notification',
+            input_schema: { type: 'object' },
+            description:
+              'Reply in the original chat using app_tools/codex_app.send_message_to_thread with the question context and native tracking.',
+          },
+          {
+            name: 'thread-stream-state-changed',
+            kind: 'notification',
+            input_schema: { type: 'object' },
+            description: 'Local desktop turn IDs and statuses.',
+          },
+        );
+      if (caps.settings)
+        methods.push({
+          name: fallbackSettings,
+          kind: 'request',
+          input_schema: objectSchema(
+            { ...localTarget, threadSettings: fallbackSettingsJsonSchema(caps) },
+            ['conversationId', 'threadSettings'],
+          ),
+          description:
+            'Local fallback for an idle, unarchived local chat. Updates supported permission pairs (permissions and approvalPolicy), approvalsReviewer, or Fast (serviceTier), verifies applied settings, and returns ownership to the desktop. Check verifiedSettings and returnedToDesktop.',
+        });
+      return methods;
+    }
     // PRIVATE CODEX API: borrow known App Server fields as discovery hints, not as the
     // desktop settings contract. The owner validates parameters; read back applied settings.
     const nativeSettings: any = this.options.nativeCatalog.find(
@@ -166,6 +251,53 @@ export class CoordinationAdapter implements Adapter {
   }
   async call(method: string, params: Call['params']): Promise<NativeResponse> {
     const target = targetSchema.parse(params);
+    if (!this.following.ready) {
+      const caps = this.options.local.capabilities();
+      if (method === fallbackFollow && caps.observe) {
+        const following = z.boolean().parse(params!.following);
+        if (!following) {
+          this.localFollows.remove(target);
+          this.options.onState?.(target);
+          return { result: { ...target, following: false } };
+        }
+        return { result: { ...(await this.localFollows.read(target, true)), following: true } };
+      }
+      if (method === fallbackSettings && caps.settings) {
+        try {
+          return {
+            result: await this.permissions.update(
+              this.options.local.native,
+              this.options.local.server(),
+              params,
+              caps,
+            ),
+          };
+        } catch (error) {
+          // These preflight failures have no native write to reconcile. After a
+          // handoff has begun, preserve the gateway's unknown-outcome handling.
+          if (
+            error instanceof BridgeError &&
+            [
+              'TARGET_BUSY',
+              'THREAD_NOT_CONFIRMED_UNARCHIVED',
+              'DESCENDANT_ARCHIVE_STATE_CHANGED',
+              'DESKTOP_OWNER_UNCONFIRMED',
+              'UNSUPPORTED_FALLBACK_SETTINGS',
+              'SETTINGS_CHANGE_IN_PROGRESS',
+            ].includes(error.code)
+          )
+            return { error: errorValue(error) };
+          throw error;
+        }
+      }
+      return {
+        error: {
+          code: 'COORDINATION_METHOD_UNAVAILABLE',
+          method,
+          native: errorValue(this.following.diagnostic),
+        },
+      };
+    }
     if (method === 'thread-owner-discovery') return { result: await this.following.owner(target) };
     if (method === 'thread-stream-following-changed') {
       const following = z.boolean().parse(params!.following);

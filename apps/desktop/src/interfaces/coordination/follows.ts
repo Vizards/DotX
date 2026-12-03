@@ -49,6 +49,7 @@ export interface FollowOptions {
   onState?: (target: FollowTarget) => void;
   onSnapshot: (f: FollowState, previous?: WireMessage) => void;
   onClear: () => void;
+  onReady: () => void;
 }
 export class Follows {
   readonly options: FollowOptions;
@@ -97,14 +98,17 @@ export class Follows {
   }
   disconnected(error: Error) {
     if (this.stopped) return;
+    const wasReady = this.ready;
     this.ready = false;
     this.diagnostic = error;
+    // Failed discovery of an absent broker must not rotate runtime IDs or
+    // publish lifecycle events on every fallback catalog read.
+    if (!wasReady && !this.follows.size) return;
     this.options.events.expireRuntime(this.runtimeId);
     for (const f of this.follows.values()) for (const w of f.snapshotWaiters) w.reject(error);
     const targets = [...this.follows.values()];
     this.follows.clear();
     for (const target of targets) this.options.onState?.(target);
-    this.options.onClear();
     if (!this.stopped) {
       this.emit(
         { method: 'runtime/ended', params: { diagnostic: errorValue(error) } },
@@ -113,13 +117,16 @@ export class Follows {
       this.runtimeId = randomUUID();
       this.options.events.registerRuntime(this.runtimeId);
     }
+    this.options.onClear();
   }
   async connect() {
     if (this.stopped) throw new BridgeError('COORDINATION_CLOSED');
     try {
       await this.wire.connect();
+      const changed = !this.ready;
       this.ready = true;
       this.diagnostic = undefined;
+      if (changed) this.options.onReady();
     } catch (error) {
       this.ready = false;
       this.diagnostic = error;

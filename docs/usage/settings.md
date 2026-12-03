@@ -6,11 +6,20 @@ Use this guide when the user requests a settings change or requires a particular
 
 ## Apply and verify a change
 
-1. Identify the target thread and current host. Follow it with `thread-stream-following-changed`, using `following=true`.
-2. Read its latest settings. Resolve an unclear permission scope with the user; preserve unrelated settings.
-3. Call `thread-follower-update-thread-settings` for the requested change. Use a retained request ID for this write, following [results](results.md).
-4. `applied=true` confirms the settings update. For permission changes, also read a fresh snapshot of `latestThreadSettings` and verify the requested scope before sending real work.
-5. After the next turn starts, inspect `currentPermissions` for the actual permission profile and approval reviewer. Saved settings alone do not establish a running turn's permissions. Independent App Server permissions can change on desktop handoff, and App Tools controls native setting inheritance.
+1. Identify the target chat and host. Discover `thread-follower-update-thread-settings` and check the supported fields. Use a retained request ID for the change, following [results](results.md).
+2. With the desktop owner available, follow the chat using `thread-stream-following-changed` with `following=true`. Read its current settings, apply the requested change, then verify the permission scope in a fresh `latestThreadSettings` snapshot. After the next turn starts, `currentPermissions` describes that turn.
+3. When discovery reports `LOCAL_COORDINATION_FALLBACK`, use the same settings method on the computer running the chat. Fallback mode supports the permission pairs (`permissions` and `approvalPolicy`), `approvalsReviewer`, and Fast (`serviceTier`) listed below (not `collaborationMode`). The chat and its unarchived descendants must be idle, and the chat must be unarchived; leave them idle until the call finishes.
+4. In fallback mode, check `applied`, `verifiedSettings` and `returnedToDesktop` in the result. These confirm the saved selection and handoff for subsequent turns. The fallback follow cannot read live turn permissions. For a busy chat or descendant, wait for the turn to finish. If a handoff or visibility check fails, inspect the original chat and its descendants' archive states before sending work or repeating the change.
+
+For example, when the user chooses Full Access, pass the original chat ID in this call's parameters.
+
+```json
+{
+  "hostId": "local",
+  "conversationId": "TARGET_THREAD_ID",
+  "threadSettings": { "permissions": ":danger-full-access", "approvalPolicy": "never" }
+}
+```
 
 ## Choose the requested settings
 
