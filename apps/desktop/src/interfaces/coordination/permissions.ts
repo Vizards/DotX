@@ -2,24 +2,87 @@ import { z } from 'zod';
 import { BridgeError, errorValue } from '@dotx/shared/errors';
 import type { NativeClient } from '../app-tools/transport.ts';
 import type { FollowTarget } from './follows.ts';
+import type { LocalCapabilities } from './local-thread.ts';
 import { readLocal, rpc, type Server } from './local-thread.ts';
 
-export const permissionSelection = z.union([
-  z.strictObject({ permissions: z.literal(':workspace'), approvalPolicy: z.literal('on-request') }),
-  z.strictObject({
-    permissions: z.literal(':danger-full-access'),
-    approvalPolicy: z.literal('never'),
-  }),
-]);
-const permissionRequest = z.strictObject({
+type SettingsCapabilities = Pick<
+  LocalCapabilities,
+  'permissions' | 'approvalsReviewer' | 'serviceTier'
+>;
+export type FallbackSettings = {
+  permissions?: ':workspace' | ':danger-full-access';
+  approvalPolicy?: 'on-request' | 'never';
+  approvalsReviewer?: 'user' | 'auto_review';
+  serviceTier?: 'priority' | null;
+};
+
+const fallbackThreadSettings = z
+  .strictObject({
+    permissions: z.enum([':workspace', ':danger-full-access']).optional(),
+    approvalPolicy: z.enum(['on-request', 'never']).optional(),
+    approvalsReviewer: z.enum(['user', 'auto_review']).optional(),
+    serviceTier: z.enum(['priority']).nullable().optional(),
+  })
+  .refine(
+    (v) =>
+      v.permissions !== undefined ||
+      v.approvalPolicy !== undefined ||
+      v.approvalsReviewer !== undefined ||
+      v.serviceTier !== undefined,
+    { message: 'At least one supported setting is required.' },
+  )
+  .refine(
+    (v) =>
+      (v.permissions === undefined && v.approvalPolicy === undefined) ||
+      (v.permissions === ':workspace' && v.approvalPolicy === 'on-request') ||
+      (v.permissions === ':danger-full-access' && v.approvalPolicy === 'never'),
+    {
+      message:
+        'permissions and approvalPolicy must be paired as (:workspace, on-request) or (:danger-full-access, never).',
+    },
+  );
+
+export function fallbackSettingsJsonSchema(caps: SettingsCapabilities) {
+  const properties: Record<string, unknown> = {};
+  if (caps.permissions) {
+    properties.permissions = {
+      type: 'string',
+      enum: [':workspace', ':danger-full-access'],
+    };
+    properties.approvalPolicy = {
+      type: 'string',
+      enum: ['on-request', 'never'],
+    };
+  }
+  if (caps.approvalsReviewer) {
+    properties.approvalsReviewer = {
+      type: 'string',
+      enum: ['user', 'auto_review'],
+    };
+  }
+  if (caps.serviceTier) {
+    properties.serviceTier = {
+      anyOf: [{ type: 'string', enum: ['priority'] }, { type: 'null' }],
+    };
+  }
+  return {
+    type: 'object',
+    properties,
+    additionalProperties: false,
+  };
+}
+
+const settingsRequest = z.strictObject({
   conversationId: z.string().min(1),
   hostId: z.literal('local').default('local'),
-  threadSettings: permissionSelection,
+  threadSettings: fallbackThreadSettings,
 });
 const threadState = z.object({ id: z.string(), status: z.object({ type: z.string() }) });
 const appliedSettings = z.object({
-  activePermissionProfile: z.object({ id: z.string() }).nullable(),
-  approvalPolicy: z.unknown(),
+  activePermissionProfile: z.object({ id: z.string() }).nullable().optional(),
+  approvalPolicy: z.unknown().optional(),
+  approvalsReviewer: z.unknown().optional(),
+  serviceTier: z.string().nullable().optional(),
 });
 const descendantPage = z.object({
   data: z.array(
@@ -39,16 +102,33 @@ type Descendant = { id: string; parentThreadId: string | null };
 // an ambiguous native archive reply.
 export class LocalPermissions {
   readonly busy = new Set<string>();
-  async update(native: NativeClient, server: Server, params: unknown) {
-    const parsed = permissionRequest.safeParse(params);
+  async update(
+    native: NativeClient,
+    server: Server,
+    params: unknown,
+    caps: SettingsCapabilities = {
+      permissions: true,
+      approvalsReviewer: true,
+      serviceTier: true,
+    },
+  ) {
+    const parsed = settingsRequest.safeParse(params);
     if (!parsed.success)
       throw new BridgeError('UNSUPPORTED_FALLBACK_SETTINGS', undefined, { cause: parsed.error });
     const target = parsed.data;
+    const settings = target.threadSettings;
+    if (
+      ((settings.permissions !== undefined || settings.approvalPolicy !== undefined) &&
+        !caps.permissions) ||
+      (settings.approvalsReviewer !== undefined && !caps.approvalsReviewer) ||
+      (settings.serviceTier !== undefined && !caps.serviceTier)
+    )
+      throw new BridgeError('UNSUPPORTED_FALLBACK_SETTINGS');
     const id = target.conversationId;
     if (this.busy.has(id)) throw new BridgeError('SETTINGS_CHANGE_IN_PROGRESS');
     this.busy.add(id);
     try {
-      return await this.change(native, server, target, target.threadSettings);
+      return await this.change(native, server, target, settings);
     } finally {
       this.busy.delete(id);
     }
@@ -58,7 +138,7 @@ export class LocalPermissions {
     native: NativeClient,
     server: Server,
     target: FollowTarget,
-    selection: z.infer<typeof permissionSelection>,
+    selection: FallbackSettings,
   ) {
     const threadId = target.conversationId;
     const desktopIdle = async (id = threadId) => {
@@ -227,7 +307,7 @@ export class LocalPermissions {
     } catch (cause) {
       await cleanupAfterTouch(cause);
     }
-    let verified;
+    let verified: Record<string, unknown> | undefined;
     let failure: { cause: unknown } | undefined;
     try {
       await rpc(server, 'thread/settings/update', { threadId, ...selection });
@@ -237,16 +317,58 @@ export class LocalPermissions {
         .object({ thread: threadState })
         .merge(appliedSettings)
         .parse(await resume());
-      if (
-        read.thread.id !== threadId ||
-        read.activePermissionProfile?.id !== selection.permissions ||
-        read.approvalPolicy !== selection.approvalPolicy
-      )
-        throw new BridgeError('PERMISSIONS_NOT_VERIFIED');
-      verified = {
-        permissions: read.activePermissionProfile.id,
-        approvalPolicy: read.approvalPolicy,
-      };
+      if (read.thread.id !== threadId) throw new BridgeError('TARGET_IDENTITY_MISMATCH');
+      const checked: Record<string, unknown> = {};
+      if (selection.permissions !== undefined) {
+        if (read.activePermissionProfile?.id !== selection.permissions)
+          throw new BridgeError('PERMISSIONS_NOT_VERIFIED', undefined, {
+            cause: {
+              field: 'permissions',
+              expected: selection.permissions,
+              actual: read.activePermissionProfile?.id ?? null,
+            },
+          });
+        checked.permissions = read.activePermissionProfile.id;
+      }
+      if (selection.approvalPolicy !== undefined) {
+        if (read.approvalPolicy !== selection.approvalPolicy)
+          throw new BridgeError('PERMISSIONS_NOT_VERIFIED', undefined, {
+            cause: {
+              field: 'approvalPolicy',
+              expected: selection.approvalPolicy,
+              actual: read.approvalPolicy ?? null,
+            },
+          });
+        checked.approvalPolicy = read.approvalPolicy;
+      }
+      if (selection.approvalsReviewer !== undefined) {
+        if (read.approvalsReviewer !== selection.approvalsReviewer)
+          throw new BridgeError('SETTINGS_NOT_VERIFIED', undefined, {
+            cause: {
+              field: 'approvalsReviewer',
+              expected: selection.approvalsReviewer,
+              actual: read.approvalsReviewer ?? null,
+            },
+          });
+        checked.approvalsReviewer = read.approvalsReviewer;
+      }
+      if (selection.serviceTier !== undefined) {
+        const actualTier = read.serviceTier ?? null;
+        const ok =
+          selection.serviceTier === null
+            ? actualTier === null || actualTier === 'default'
+            : actualTier === selection.serviceTier;
+        if (!ok)
+          throw new BridgeError('SETTINGS_NOT_VERIFIED', undefined, {
+            cause: {
+              field: 'serviceTier',
+              expected: selection.serviceTier,
+              actual: actualTier,
+            },
+          });
+        checked.serviceTier = actualTier;
+      }
+      verified = checked;
     } catch (cause) {
       failure = { cause };
     }

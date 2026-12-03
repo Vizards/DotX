@@ -13,7 +13,8 @@ import {
 import { Interactions, responseMethods, planMethod, asyncMethod } from './interactions.ts';
 
 import { LocalFollows, type LocalOptions } from './local-follows.ts';
-import { LocalPermissions, permissionSelection } from './permissions.ts';
+import type { LocalCapabilities } from './local-thread.ts';
+import { fallbackSettingsJsonSchema, LocalPermissions } from './permissions.ts';
 
 const fallbackFollow = 'thread-stream-following-changed';
 const fallbackSettings = 'thread-follower-update-thread-settings';
@@ -35,7 +36,7 @@ export class CoordinationAdapter implements Adapter {
   readonly options: Omit<FollowOptions, 'onSnapshot' | 'onClear' | 'onReady'> & {
     nativeCatalog: Method[];
     local: Pick<LocalOptions, 'native' | 'server'> & {
-      capabilities: () => { observe: boolean; permissions: boolean };
+      capabilities: () => LocalCapabilities;
     };
   };
   readonly following: Follows;
@@ -55,8 +56,8 @@ export class CoordinationAdapter implements Adapter {
   }
   status() {
     const status = this.following.status();
-    const { observe, permissions } = this.options.local.capabilities();
-    if (this.following.ready || !(observe || permissions)) return status;
+    const { observe, settings } = this.options.local.capabilities();
+    if (this.following.ready || !(observe || settings)) return status;
     return {
       ...status,
       availability: 'online' as const,
@@ -94,14 +95,14 @@ export class CoordinationAdapter implements Adapter {
     try {
       await this.following.connect();
     } catch (error) {
-      const { observe, permissions } = this.options.local.capabilities();
-      if (!(observe || permissions)) throw error;
+      const caps = this.options.local.capabilities();
+      if (!(caps.observe || caps.settings)) throw error;
       const localTarget = {
         ...targetProperties,
         hostId: { type: 'string', const: 'local', default: 'local' },
       };
       const methods: Method[] = [];
-      if (observe)
+      if (caps.observe)
         methods.push(
           {
             name: fallbackFollow,
@@ -127,16 +128,16 @@ export class CoordinationAdapter implements Adapter {
             description: 'Local desktop turn IDs and statuses.',
           },
         );
-      if (permissions)
+      if (caps.settings)
         methods.push({
           name: fallbackSettings,
           kind: 'request',
           input_schema: objectSchema(
-            { ...localTarget, threadSettings: z.toJSONSchema(permissionSelection) },
+            { ...localTarget, threadSettings: fallbackSettingsJsonSchema(caps) },
             ['conversationId', 'threadSettings'],
           ),
           description:
-            'Local fallback for an idle, unarchived chat. Apply only the permission pair chosen by the user. DotX briefly archives and restores the same chat to release its writer, preserves descendant archive states, verifies settings and returns it to the desktop. Check verifiedSettings and returnedToDesktop.',
+            'Local fallback for an idle, unarchived local chat. Updates supported permission pairs (permissions and approvalPolicy), approvalsReviewer, or Fast (serviceTier), verifies applied settings, and returns ownership to the desktop. Check verifiedSettings and returnedToDesktop.',
         });
       return methods;
     }
@@ -254,13 +255,14 @@ export class CoordinationAdapter implements Adapter {
         }
         return { result: { ...(await this.localFollows.read(target, true)), following: true } };
       }
-      if (method === fallbackSettings && caps.permissions) {
+      if (method === fallbackSettings && caps.settings) {
         try {
           return {
             result: await this.permissions.update(
               this.options.local.native,
               this.options.local.server(),
               params,
+              caps,
             ),
           };
         } catch (error) {

@@ -28,7 +28,7 @@ For example, these are `describe_methods` arguments; replace `DEVICE_ID` with th
 
 `connection_id` selects the DotX entry point. Native `hostId` and `threadId` parameters select the target within that interface; they are not interchangeable with the device ID. After a connector restart, rediscover runtime IDs. For an unavailable `client_coordination` transport, `describe_methods` explicitly attempts reconnection; it does not restore native follows or subscriptions.
 
-When the native owner connection is unavailable, `describe_methods` can report `LOCAL_COORDINATION_FALLBACK` with a smaller method catalog. Use the listed methods to [change permissions on an idle local chat](settings.md) or [receive and reply to async questions](answers.md) in the original chat. No extra installation or desktop accessibility permission is required. Blocking inputs and approvals remain in the desktop.
+When the native owner connection is unavailable, `describe_methods` can report `LOCAL_COORDINATION_FALLBACK` with a smaller method catalog. Use the listed methods to [change supported settings on an idle local chat](settings.md) or [receive and reply to async questions](answers.md) in the original chat. Blocking inputs and approvals remain in the desktop.
 
 ## Interpret additional connection information
 

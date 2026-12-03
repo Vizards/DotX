@@ -5,6 +5,8 @@ import type { Adapter, Method } from '../adapter.ts';
 import { readSchema } from '../app-tools/schema.ts';
 import type { FollowTarget } from './follows.ts';
 
+export type LocalCapabilities = ReturnType<typeof localCapabilities>;
+
 // Check the installed transports and schemas before advertising the managed methods.
 export function localCapabilities(ready: boolean, tools: ReadonlySet<string>, catalog: Method[]) {
   const fields = (name: string, ...keys: string[]) => {
@@ -14,17 +16,23 @@ export function localCapabilities(ready: boolean, tools: ReadonlySet<string>, ca
     return !!method && keys.every((k) => props && Object.hasOwn(props, k));
   };
   const readable = ready && tools.has('codex_app.read_thread');
+  const handoff =
+    readable &&
+    tools.has('codex_app.set_thread_archived') &&
+    fields('thread/list', 'includedThreadIds', 'archived', 'ancestorThreadId', 'cursor') &&
+    ['thread/resume', 'thread/read', 'thread/archive'].every((m) => fields(m, 'threadId'));
+  const permissions = handoff && fields('thread/settings/update', 'permissions', 'approvalPolicy');
+  const approvalsReviewer = handoff && fields('thread/settings/update', 'approvalsReviewer');
+  const serviceTier = handoff && fields('thread/settings/update', 'serviceTier');
   return {
     observe:
       readable &&
       tools.has('codex_app.send_message_to_thread') &&
       fields('thread/items/list', 'threadId', 'turnId', 'cursor', 'sortDirection'),
-    permissions:
-      readable &&
-      tools.has('codex_app.set_thread_archived') &&
-      fields('thread/list', 'includedThreadIds', 'archived', 'ancestorThreadId', 'cursor') &&
-      fields('thread/settings/update', 'permissions', 'approvalPolicy') &&
-      ['thread/resume', 'thread/read', 'thread/archive'].every((m) => fields(m, 'threadId')),
+    permissions,
+    approvalsReviewer,
+    serviceTier,
+    settings: permissions || approvalsReviewer || serviceTier,
   };
 }
 
