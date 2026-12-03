@@ -1,7 +1,7 @@
 {
   "base_release": "0.1.3",
   "changes": {
-    "server": false,
+    "server": true,
     "desktop": true,
     "remote_catalog": false
   }
