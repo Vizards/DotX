@@ -42,6 +42,8 @@ export interface Interaction extends FollowTarget {
   diagnostic?: NativeEvent['response_diagnostic'];
 }
 const identity = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
+export const asyncQuestionKey = (target: FollowTarget, turnId: string, itemId: string) =>
+  identity([target.hostId, target.conversationId, turnId, asyncMethod, itemId]);
 export class Interactions {
   readonly following: Follows;
   readonly options: { events: EventBuffer; nativeCatalog: Method[] };
@@ -179,7 +181,7 @@ export class Interactions {
       const localKey = canonical([turnId, item.id]);
       if (seen.has(localKey)) continue;
       seen.add(localKey);
-      const key = identity([f.hostId, f.conversationId, turnId, asyncMethod, item.id]);
+      const key = asyncQuestionKey(f, turnId, item.id);
       if (
         this.options.events.rows.some(
           (event) => event.runtime_id === this.runtimeId && event.interaction_key === key,

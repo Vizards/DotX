@@ -6,6 +6,7 @@ import { readSchema } from './interfaces/app-tools/schema.ts';
 import { WIRE_VERSION } from '@dotx/shared/wire/version';
 import { AppToolsAdapter } from './interfaces/app-tools/adapter.ts';
 import { AppServerAdapter } from './interfaces/app-server/adapter.ts';
+import { localCapabilities } from './interfaces/coordination/local-thread.ts';
 import { CoordinationAdapter } from './interfaces/coordination/adapter.ts';
 import type { Adapter } from './interfaces/adapter.ts';
 import type { Call } from '@dotx/shared/wire/commands';
@@ -39,6 +40,9 @@ export function startDevice(
   const desktop = discoverDesktop();
   const appTools = new AppToolsAdapter({ native, version: desktop.version });
   events.registerRuntime(appTools.status().runtime_id);
+  let stopped = false,
+    probing = false;
+  let coordination: CoordinationAdapter;
   function createAppServer() {
     const adapter = new AppServerAdapter({
       cli: desktop.cli,
@@ -62,6 +66,7 @@ export function startDevice(
         });
       },
       onExit: (runtime) => {
+        coordination?.localFollows.reset(!stopped);
         events.expireRuntime(runtime);
         events.addEvent({
           connection_id: config.deviceId,
@@ -79,12 +84,19 @@ export function startDevice(
   const resolveAttribution = (task: import('./tracking/attribution.ts').TurnIdentity) =>
     resolveTurn(task, (method, params) => appServer.call(method, params));
   let tracker: TurnTracker;
-  const coordination = new CoordinationAdapter({
+  let appMethods = new Set<string>();
+  coordination = new CoordinationAdapter({
     home: config.codexHome,
     version: desktop.version,
     connectionId: config.deviceId,
     events,
     nativeCatalog: appServer.catalog,
+    local: {
+      native,
+      server: () => appServer,
+      capabilities: () =>
+        localCapabilities(appTools.ready && appServer.ready, appMethods, appServer.catalog),
+    },
     onState: (target) => {
       void tracker?.changed(target);
     },
@@ -117,8 +129,6 @@ export function startDevice(
     availability: 'unavailable',
     desktopVersion: desktop.version,
   };
-  let stopped = false,
-    probing = false;
   const connection = new DeviceConnection({
     config,
     identity,
@@ -159,13 +169,22 @@ export function startDevice(
       )
         throw new BridgeError('CALLER_IDENTITY_MISMATCH');
       appTools.ready = true;
+      if (!appMethods.size) {
+        try {
+          appMethods = new Set((await appTools.methods()).map((m) => m.name));
+        } catch {
+          /* Raw App Tools remains usable even without a discoverable fallback. */
+        }
+      }
       status = {
         ...status,
         availability: 'online',
         diagnostic: null,
       };
     } catch (e) {
+      if (appTools.ready) coordination.localFollows.reset(true);
       appTools.ready = false;
+      appMethods.clear();
       status = {
         ...status,
         availability: [appServer, coordination].some((a) => a.status().availability === 'online')

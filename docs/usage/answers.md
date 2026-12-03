@@ -13,6 +13,10 @@ Use after receiving a current question/approval, or when the user chooses to imp
 
 Ordinary messages do not unblock synchronous requests. A successful `respond` acknowledges that interaction, not completion of the task. Reconcile an unknown answer outcome before submitting again.
 
+When discovery reports `LOCAL_COORDINATION_FALLBACK`, [follow and subscribe](interactions.md) on the computer running the original chat to receive async questions. Read the notification's `conversationId`, `turnId` and `questions`. Check the current turn and send the user's answer with the question context through `app_tools/codex_app.send_message_to_thread`. Use `tracking="native"` for a running turn. The desktop keeps control of it. If the turn has already ended, the reply can start a new turn. Verify which turn produced the result.
+
+For an already visible question, the execution computer also exposes the original item through `app_server/thread/items/list` with both IDs. Check for an `agentMessage` with `delivery="async"` and a nonempty `questions` list. Handle blocking questions or approvals in the desktop when the fallback is active.
+
 Async notifications describe a question occurrence, not whether it remains unanswered; the connector keeps no per-question answer state. Check current context before replying. Use native tracking while its turn is running; `thread_turn` tracking is for a new idle-thread turn. On a new answer turn, verify any required `currentPermissions`; App Tools controls native setting inheritance.
 
 Answer deduplication and response routes normally last 30 days from the first recorded occurrence of that interaction. `respond.expires_at` reports the deadline; reading again or repeating an answer does not extend it. After cleanup, `respond` returns `EVENT_NOT_FOUND` until a current event is read again. Read native state before answering; old answer deduplication no longer applies. See [retention and recovery](results.md#when-a-receipt-expires).
