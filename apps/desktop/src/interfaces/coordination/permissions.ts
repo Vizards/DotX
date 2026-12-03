@@ -372,17 +372,32 @@ export class LocalPermissions {
     } catch (cause) {
       failure = { cause };
     }
+    let handoffStarted = false;
     try {
       const read = z
         .object({ thread: threadState })
         .parse(await rpc(server, 'thread/read', { threadId }));
       if (read.thread.id !== threadId || read.thread.status.type !== 'idle')
         throw new BridgeError('IDLE_WRITER_UNCONFIRMED');
+      handoffStarted = true;
       await release(() => rpc(server, 'thread/archive', { threadId }));
       await restoreParentAndSubtree();
     } catch (cause) {
+      let restore: unknown;
+      if (touchedArchive && !handoffStarted) {
+        try {
+          await restoreParentAndSubtree();
+        } catch (restoreError) {
+          restore = errorValue(restoreError);
+        }
+      }
       throw new BridgeError('DESKTOP_HANDOFF_UNCONFIRMED', undefined, {
-        cause: { handoff: errorValue(cause), settings: errorValue(failure?.cause), verified },
+        cause: {
+          handoff: errorValue(cause),
+          ...(restore !== undefined ? { restore } : {}),
+          settings: errorValue(failure?.cause),
+          verified,
+        },
       });
     }
     if (failure) throw failure.cause;
