@@ -142,7 +142,10 @@ export class DeviceConnection {
       const error = connectionErrorSchema.safeParse(raw);
       if (error.success) {
         this.options.diagnostic(error.data);
-        if (error.data.code === 'DEVICE_PROTOCOL_MISMATCH') {
+        if (
+          error.data.code === 'DEVICE_PROTOCOL_MISMATCH' ||
+          error.data.code === 'DEVICE_DISCONNECTED'
+        ) {
           socket.terminate();
         } else this.stop();
         return;
