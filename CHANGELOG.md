@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4](https://github.com/Vizards/DotX/compare/v0.1.3...v0.1.4) (2026-12-03)
+
+
+### Bug Fixes
+
+* **desktop:** keep permissions and async asks available without coordination ([#19](https://github.com/Vizards/DotX/issues/19)) ([e70ab03](https://github.com/Vizards/DotX/commit/e70ab03d26a986b71a409504e06ee8de2480b395))
+* retry after device disconnect ([#18](https://github.com/Vizards/DotX/issues/18)) ([ed7e962](https://github.com/Vizards/DotX/commit/ed7e9622603e6f985a532aa25bfbed080a53edc2))
+
 ## [0.1.3](https://github.com/Vizards/DotX/compare/v0.1.2...v0.1.3) (2026-11-11)
 
 
