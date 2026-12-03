@@ -22,7 +22,7 @@ export function localCapabilities(ready: boolean, tools: ReadonlySet<string>, ca
     permissions:
       readable &&
       tools.has('codex_app.set_thread_archived') &&
-      fields('thread/list', 'includedThreadIds', 'archived') &&
+      fields('thread/list', 'includedThreadIds', 'archived', 'ancestorThreadId', 'cursor') &&
       fields('thread/settings/update', 'permissions', 'approvalPolicy') &&
       ['thread/resume', 'thread/read', 'thread/archive'].every((m) => fields(m, 'threadId')),
   };

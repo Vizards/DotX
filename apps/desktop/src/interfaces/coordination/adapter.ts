@@ -136,7 +136,7 @@ export class CoordinationAdapter implements Adapter {
             ['conversationId', 'threadSettings'],
           ),
           description:
-            'Local fallback for an idle, unarchived chat. Apply only the permission pair chosen by the user. DotX briefly archives and restores the same chat to release its writer, verifies settings and returns it to the desktop. Check verifiedSettings and returnedToDesktop.',
+            'Local fallback for an idle, unarchived chat. Apply only the permission pair chosen by the user. DotX briefly archives and restores the same chat to release its writer, preserves descendant archive states, verifies settings and returns it to the desktop. Check verifiedSettings and returnedToDesktop.',
         });
       return methods;
     }
@@ -271,6 +271,7 @@ export class CoordinationAdapter implements Adapter {
             [
               'TARGET_BUSY',
               'THREAD_NOT_CONFIRMED_UNARCHIVED',
+              'DESCENDANT_ARCHIVE_STATE_CHANGED',
               'DESKTOP_OWNER_UNCONFIRMED',
               'UNSUPPORTED_FALLBACK_SETTINGS',
               'SETTINGS_CHANGE_IN_PROGRESS',
