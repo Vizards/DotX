@@ -5,7 +5,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { createDeviceMcp } from './mcp.ts';
 import { Runtime } from './runtime.ts';
 import { dataDir, pluginRoot } from './local/paths.ts';
-import { errorValue } from '@dotx/shared/errors';
+import { errorCode, errorValue } from '@dotx/shared/errors';
 import packageInfo from '../package.json' with { type: 'json' };
 process.umask(0o077);
 const parent = process.ppid,
@@ -63,6 +63,14 @@ if (ownerMode) {
     }
     if (!fs.existsSync(root)) {
       void stopOwner('plugin_removed');
+      return false;
+    }
+    if (
+      process.ppid === 1 &&
+      runtime?.native &&
+      errorCode(runtime.native.status().diagnostic) === 'DESKTOP_DISCONNECTED'
+    ) {
+      void stopOwner('pipe_unauthorized');
       return false;
     }
     return true;

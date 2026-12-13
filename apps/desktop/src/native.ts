@@ -244,6 +244,7 @@ export function startDevice(
     connection.stop();
     events.expireRuntime(appTools.status().runtime_id);
     coordination.close();
+    native.close();
     await appServer.close();
   }
   const interval = setInterval(probe, 15000);
