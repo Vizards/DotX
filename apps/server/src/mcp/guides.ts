@@ -114,7 +114,7 @@ export const INSTRUCTION_GUIDES = {
     'usage/conversations.md',
     conversations,
   ),
-  settings: guide('Change conversation permissions or Fast', 'usage/settings.md', settings),
+  settings: guide('Change conversation permissions, mode or speed', 'usage/settings.md', settings),
   results: guide('Confirm results or reconcile an unknown outcome', 'usage/results.md', results),
   interactions: guide('Receive events and answer questions', 'usage/interactions.md', interactions),
   answers: guide('Answer an interaction or continue a Plan', 'usage/answers.md', answers),

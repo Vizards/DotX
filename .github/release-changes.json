@@ -1,5 +1,5 @@
 {
-  "base_release": "0.1.3",
+  "base_release": "0.1.4",
   "changes": {
     "server": true,
     "desktop": true,

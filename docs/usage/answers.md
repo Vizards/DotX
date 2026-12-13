@@ -27,7 +27,7 @@ Answer deduplication and response routes normally last 30 days from the first re
 
 After the user confirms:
 
-1. Follow the target and use `thread-follower-update-thread-settings` to set `threadSettings.collaborationMode.mode="default"`.
-2. In `collaborationMode.settings`, preserve the selected `model` and `reasoning_effort`; set `developer_instructions=null` to use the mode's built-in instructions. Verify a fresh following snapshot.
+1. Use `thread-follower-update-thread-settings` to set `threadSettings.collaborationMode.mode="default"`. With the native desktop owner available, follow the target first and verify a fresh following snapshot; in `LOCAL_COORDINATION_FALLBACK` mode, confirm `applied`, `verifiedSettings`, and `returnedToDesktop` on the idle, unarchived chat.
+2. In `collaborationMode.settings`, preserve the selected `model` and `reasoning_effort`; set `developer_instructions=null` to use the mode's built-in instructions.
 3. Prepare a new request ID and subscriptions, then send the implementation request and needed plan context through `app_tools/codex_app.send_message_to_thread` with `tracking="thread_turn"`.
 4. Read this new turn's receipt with `get_request`. The completed Plan receipt does not track implementation.

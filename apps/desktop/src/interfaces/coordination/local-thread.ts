@@ -24,6 +24,7 @@ export function localCapabilities(ready: boolean, tools: ReadonlySet<string>, ca
   const permissions = handoff && fields('thread/settings/update', 'permissions', 'approvalPolicy');
   const approvalsReviewer = handoff && fields('thread/settings/update', 'approvalsReviewer');
   const serviceTier = handoff && fields('thread/settings/update', 'serviceTier');
+  const collaborationMode = handoff && fields('thread/settings/update', 'collaborationMode');
   return {
     observe:
       readable &&
@@ -32,7 +33,8 @@ export function localCapabilities(ready: boolean, tools: ReadonlySet<string>, ca
     permissions,
     approvalsReviewer,
     serviceTier,
-    settings: permissions || approvalsReviewer || serviceTier,
+    collaborationMode,
+    settings: permissions || approvalsReviewer || serviceTier || collaborationMode,
   };
 }
 

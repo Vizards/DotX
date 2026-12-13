@@ -9,20 +9,31 @@ import { startDevice } from './native.ts';
 import { errorValue } from '@dotx/shared/errors';
 import packageInfo from '../package.json' with { type: 'json' };
 type OwnerStatus = Partial<ReturnType<ReturnType<typeof startDevice>['status']>>;
+export type RuntimeOptions = {
+  mode?: 'inline' | 'proxy' | 'owner';
+  spawnOwner?: () => void;
+};
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export class Runtime {
   readonly dir: string;
   readonly root: string;
+  readonly mode: 'inline' | 'proxy' | 'owner';
+  private readonly spawnOwner?: () => void;
   config: ReadyConfig | null = null;
   role: 'unconfigured' | 'standby' | 'owner' | 'unavailable' = 'unconfigured';
   diagnostic: unknown = { code: 'SETUP_REQUIRED' };
   native: ReturnType<typeof startDevice> | undefined;
   starting: Promise<void> | undefined;
+  private nextSpawnAt = 0;
+  private spawnDelay = 2000;
   stopped = false;
   release: (() => void) | undefined;
   closeIpc: (() => Promise<void>) | undefined;
-  constructor(dir: string, root: string) {
+  constructor(dir: string, root: string, options: RuntimeOptions = {}) {
     this.dir = dir;
     this.root = root;
+    this.mode = options.mode ?? 'inline';
+    this.spawnOwner = options.spawnOwner;
     try {
       initializeDataDir(dir);
     } catch (error) {
@@ -66,10 +77,30 @@ export class Runtime {
     if (this.stopped || this.starting || this.native) return;
     if (this.role === 'unconfigured') this.loadInitialConfig();
     if (!this.config) return;
-    this.starting = this.startOwner().finally(() => {
+    const task = this.mode === 'proxy' ? this.ensureOwner() : this.startOwner();
+    this.starting = task.finally(() => {
       this.starting = undefined;
     });
     return this.starting;
+  }
+  private async ensureOwner() {
+    if (this.stopped || !this.config || !this.spawnOwner) return;
+    try {
+      await readOwner(this.dir);
+      this.spawnDelay = 2000;
+      this.nextSpawnAt = 0;
+      return;
+    } catch {}
+    if (this.stopped || Date.now() < this.nextSpawnAt) return;
+    try {
+      this.spawnOwner();
+      this.nextSpawnAt = Date.now() + this.spawnDelay;
+      this.spawnDelay = Math.min(15_000, this.spawnDelay * 2);
+    } catch (error) {
+      this.diagnostic = errorValue(error);
+      this.nextSpawnAt = Date.now() + this.spawnDelay;
+      this.spawnDelay = Math.min(15_000, this.spawnDelay * 2);
+    }
   }
   private async startOwner() {
     try {
@@ -120,12 +151,31 @@ export class Runtime {
     // An entry loaded before setup can still observe an owner started later.
     // Querying status does not reload this entry's config or start a connection.
     if (!this.native) {
-      try {
+      const read = async () => {
         owner = (await readOwner(this.dir)) as OwnerStatus;
         diagnostic = null;
+      };
+      try {
+        await read();
       } catch (error) {
-        if (this.role === 'standby')
+        if (this.mode === 'proxy' && this.config && !this.stopped) {
+          await this.start();
+          let lastError: unknown = error;
+          for (let i = 0; i < 6 && !this.stopped; i++) {
+            await sleep(200);
+            try {
+              await read();
+              lastError = null;
+              break;
+            } catch (retryError) {
+              lastError = retryError;
+            }
+          }
+          if (lastError && this.role === 'standby')
+            diagnostic = { code: 'OWNER_STATUS_UNAVAILABLE', cause: errorValue(lastError) };
+        } else if (this.role === 'standby') {
           diagnostic = { code: 'OWNER_STATUS_UNAVAILABLE', cause: errorValue(error) };
+        }
       }
     }
     return {
@@ -138,12 +188,12 @@ export class Runtime {
       diagnostic,
     };
   }
-  async stop() {
+  async stop(reason = 'signal') {
     if (this.stopped) return;
     this.stopped = true;
     await this.starting;
     try {
-      await this.native?.stop();
+      await this.native?.stop(reason);
     } finally {
       try {
         await this.closeIpc?.();
