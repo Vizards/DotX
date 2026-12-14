@@ -69,20 +69,13 @@ async function main() {
     }
     const ready = await bootstrap(dir);
     let application = await enroll(ready, keys.publicKey);
-    let wroteConfig = false;
     if (['expired', 'rejected', 'revoked'].includes(application.status)) {
       ready.operationId = randomUUID();
       writeJson(path.join(dir, 'config.json'), ready);
-      wroteConfig = true;
       application = await enroll(ready, keys.publicKey);
     }
     if (ready.operationId !== application.operation_id) {
       ready.operationId = application.operation_id;
-      writeJson(path.join(dir, 'config.json'), ready);
-    } else if (
-      !wroteConfig &&
-      (application.status === 'pending' || application.status === 'approved')
-    ) {
       writeJson(path.join(dir, 'config.json'), ready);
     }
     return {
