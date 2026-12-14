@@ -70,10 +70,11 @@ test('browser login or first setup does not approve the PA; approval requires an
   assert.equal((await api.admin('/agents')).agents.length, 0);
   assert.equal((await flow.finish(true)).status, 409);
   const url = `/admin/api/agent-requests/${flow.transaction}/approve`;
-  for (const headers of [
+  const invalidHeaders: Record<string, string>[] = [
     { Cookie: sessionCookie, Origin: 'http://localhost' },
     { Cookie: sessionCookie, Origin: 'https://bad.example', 'X-CSRF-Token': csrf },
-  ]) {
+  ];
+  for (const headers of invalidHeaders) {
     assert.equal((await api.request(url, { method: 'POST', headers, body: '{}' })).status, 403);
   }
   const response = await api.request(url, {
