@@ -96,10 +96,7 @@ export async function startServer(
     }));
     entry = await server.getWorker().getExport();
   }
-  const request = (
-    path: string,
-    init: Parameters<typeof server.fetch>[1] = {},
-  ): Promise<Response> =>
+  const request = (path: string, init: Parameters<typeof entry.fetch>[1] = {}): Promise<Response> =>
     entry.fetch(new URL(path, origin).href, {
       redirect: 'manual',
       ...init,

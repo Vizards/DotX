@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { cookies } from './browser.ts';
-import type { createTestHarness } from 'wrangler';
-type Fetch = ReturnType<typeof createTestHarness>['fetch'];
 
 // A protocol client, not a simulation of Cue/ChatGPT or their browser behavior.
 export async function beginAuthorization(
-  request: (path: string, init?: Parameters<Fetch>[1]) => Promise<Response>,
+  request: (
+    path: string,
+    init?: { method?: string; headers?: Record<string, string>; body?: string },
+  ) => Promise<Response>,
   scopes?: string[],
   metadataClientId?: string,
 ) {
