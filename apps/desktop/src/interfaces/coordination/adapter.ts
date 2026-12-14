@@ -144,7 +144,7 @@ export class CoordinationAdapter implements Adapter {
             ['conversationId', 'threadSettings'],
           ),
           description:
-            'Local fallback for an idle, unarchived local chat. Updates supported permission pairs (permissions and approvalPolicy), approvalsReviewer, or Fast (serviceTier), verifies applied settings, and returns ownership to the desktop. Check verifiedSettings and returnedToDesktop.',
+            'Local fallback for an idle, unarchived local chat. Updates supported permission pairs (permissions and approvalPolicy), approvalsReviewer, collaborationMode, or Fast (serviceTier), verifies applied settings, and returns ownership to the desktop. Check verifiedSettings and returnedToDesktop.',
         });
       return methods;
     }

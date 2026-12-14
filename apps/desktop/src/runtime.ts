@@ -1,5 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import { readConfig, validateConfig, type ReadyConfig } from './local/config.ts';
+import { readConfig, readConfigStamp, validateConfig, type ReadyConfig } from './local/config.ts';
 import { identity } from './local/identity.ts';
 import { initializeDataDir } from './local/files.ts';
 import { tryLock } from './local/locks.ts';
@@ -9,20 +10,32 @@ import { startDevice } from './native.ts';
 import { errorValue } from '@dotx/shared/errors';
 import packageInfo from '../package.json' with { type: 'json' };
 type OwnerStatus = Partial<ReturnType<ReturnType<typeof startDevice>['status']>>;
+export type RuntimeOptions = {
+  mode?: 'inline' | 'proxy' | 'owner';
+  spawnOwner?: () => Promise<void>;
+};
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export class Runtime {
   readonly dir: string;
   readonly root: string;
+  readonly mode: 'inline' | 'proxy' | 'owner';
+  private readonly spawnOwner?: () => Promise<void>;
   config: ReadyConfig | null = null;
+  configStamp: string | null = null;
   role: 'unconfigured' | 'standby' | 'owner' | 'unavailable' = 'unconfigured';
   diagnostic: unknown = { code: 'SETUP_REQUIRED' };
   native: ReturnType<typeof startDevice> | undefined;
   starting: Promise<void> | undefined;
+  private nextSpawnAt = 0;
+  private spawnDelay = 2000;
   stopped = false;
   release: (() => void) | undefined;
   closeIpc: (() => Promise<void>) | undefined;
-  constructor(dir: string, root: string) {
+  constructor(dir: string, root: string, options: RuntimeOptions = {}) {
     this.dir = dir;
     this.root = root;
+    this.mode = options.mode ?? 'inline';
+    this.spawnOwner = options.spawnOwner;
     try {
       initializeDataDir(dir);
     } catch (error) {
@@ -47,6 +60,7 @@ export class Runtime {
         validateConfig(config);
         if (!config.callerArchived) throw new Error('DEVICE_SETUP_INCOMPLETE');
         this.config = config;
+        this.configStamp = readConfigStamp(this.dir);
         this.role = 'standby';
         this.diagnostic = null;
       } else {
@@ -66,10 +80,50 @@ export class Runtime {
     if (this.stopped || this.starting || this.native) return;
     if (this.role === 'unconfigured') this.loadInitialConfig();
     if (!this.config) return;
-    this.starting = this.startOwner().finally(() => {
+    const task = this.mode === 'proxy' ? this.ensureOwner() : this.startOwner();
+    this.starting = task.finally(() => {
       this.starting = undefined;
     });
     return this.starting;
+  }
+  private async ensureOwner() {
+    if (this.stopped || !this.config || !this.spawnOwner) return;
+    let probeLock: (() => void) | null | undefined;
+    try {
+      probeLock = tryLock(this.dir, 'connector.lock');
+    } catch (error) {
+      this.diagnostic = errorValue(error);
+      this.nextSpawnAt = Date.now() + this.spawnDelay;
+      this.spawnDelay = Math.min(15_000, this.spawnDelay * 2);
+      return;
+    }
+    if (!probeLock) {
+      this.spawnDelay = 2000;
+      this.nextSpawnAt = 0;
+      this.diagnostic = null;
+      return;
+    }
+    probeLock();
+    if (this.stopped || !fs.existsSync(this.root) || Date.now() < this.nextSpawnAt) return;
+    try {
+      const keys = identity(this.dir);
+      if (keys.keyId !== this.config.keyId) throw new Error('DEVICE_KEY_MISMATCH');
+    } catch (error) {
+      this.diagnostic = errorValue(error);
+      this.role = 'unavailable';
+      this.config = null;
+      return;
+    }
+    try {
+      await this.spawnOwner();
+      this.diagnostic = null;
+      this.nextSpawnAt = Date.now() + this.spawnDelay;
+      this.spawnDelay = Math.min(15_000, this.spawnDelay * 2);
+    } catch (error) {
+      this.diagnostic = errorValue(error);
+      this.nextSpawnAt = Date.now() + this.spawnDelay;
+      this.spawnDelay = Math.min(15_000, this.spawnDelay * 2);
+    }
   }
   private async startOwner() {
     try {
@@ -109,25 +163,47 @@ export class Runtime {
     }
   }
   async status(): Promise<object> {
+    let owner: OwnerStatus | null = this.native?.status() ?? null,
+      diagnostic = this.diagnostic;
+    // An entry loaded before setup can still observe an owner started later.
+    // Querying status does not reload this entry's config or start a connection.
+    if (!this.native) {
+      const read = async () => {
+        owner = (await readOwner(this.dir)) as OwnerStatus;
+        diagnostic = null;
+      };
+      try {
+        await read();
+      } catch (error) {
+        if (this.mode === 'proxy' && !this.stopped) {
+          if (this.starting) await this.starting;
+          diagnostic = this.diagnostic;
+          let lastError: unknown = error;
+          if (this.config) {
+            for (let i = 0; i < 6 && !this.stopped; i++) {
+              try {
+                await read();
+                lastError = null;
+                break;
+              } catch (retryError) {
+                lastError = retryError;
+              }
+              if (i < 5) await sleep(200);
+            }
+          }
+          if (lastError && this.role === 'standby' && !diagnostic)
+            diagnostic = { code: 'OWNER_STATUS_UNAVAILABLE', cause: errorValue(lastError) };
+        } else if (this.role === 'standby') {
+          diagnostic = { code: 'OWNER_STATUS_UNAVAILABLE', cause: errorValue(error) };
+        }
+      }
+    }
     const entry = {
       role: this.role,
       pid: process.pid,
       version: packageInfo.version,
       diagnostic: this.diagnostic,
     };
-    let owner: OwnerStatus | null = this.native?.status() ?? null,
-      diagnostic = this.diagnostic;
-    // An entry loaded before setup can still observe an owner started later.
-    // Querying status does not reload this entry's config or start a connection.
-    if (!this.native) {
-      try {
-        owner = (await readOwner(this.dir)) as OwnerStatus;
-        diagnostic = null;
-      } catch (error) {
-        if (this.role === 'standby')
-          diagnostic = { code: 'OWNER_STATUS_UNAVAILABLE', cause: errorValue(error) };
-      }
-    }
     return {
       entry,
       data_dir: this.dir,
@@ -138,12 +214,12 @@ export class Runtime {
       diagnostic,
     };
   }
-  async stop() {
+  async stop(reason = 'signal') {
     if (this.stopped) return;
     this.stopped = true;
     await this.starting;
     try {
-      await this.native?.stop();
+      await this.native?.stop(reason);
     } finally {
       try {
         await this.closeIpc?.();

@@ -7,14 +7,32 @@ import { readLocal, rpc, type Server } from './local-thread.ts';
 
 type SettingsCapabilities = Pick<
   LocalCapabilities,
-  'permissions' | 'approvalsReviewer' | 'serviceTier'
+  'permissions' | 'approvalsReviewer' | 'serviceTier' | 'collaborationMode'
 >;
+export type FallbackCollaborationMode = {
+  mode: 'plan' | 'default';
+  settings: {
+    model: string;
+    reasoning_effort?: string | null;
+    developer_instructions?: string | null;
+  };
+};
 export type FallbackSettings = {
   permissions?: ':workspace' | ':danger-full-access';
   approvalPolicy?: 'on-request' | 'never';
   approvalsReviewer?: 'user' | 'auto_review';
   serviceTier?: 'priority' | null;
+  collaborationMode?: FallbackCollaborationMode;
 };
+
+const fallbackCollaborationMode = z.strictObject({
+  mode: z.enum(['plan', 'default']),
+  settings: z.strictObject({
+    model: z.string().min(1),
+    reasoning_effort: z.string().min(1).nullable().optional(),
+    developer_instructions: z.string().nullable().optional(),
+  }),
+});
 
 const fallbackThreadSettings = z
   .strictObject({
@@ -22,13 +40,15 @@ const fallbackThreadSettings = z
     approvalPolicy: z.enum(['on-request', 'never']).optional(),
     approvalsReviewer: z.enum(['user', 'auto_review']).optional(),
     serviceTier: z.enum(['priority']).nullable().optional(),
+    collaborationMode: fallbackCollaborationMode.optional(),
   })
   .refine(
     (v) =>
       v.permissions !== undefined ||
       v.approvalPolicy !== undefined ||
       v.approvalsReviewer !== undefined ||
-      v.serviceTier !== undefined,
+      v.serviceTier !== undefined ||
+      v.collaborationMode !== undefined,
     { message: 'At least one supported setting is required.' },
   )
   .refine(
@@ -65,6 +85,26 @@ export function fallbackSettingsJsonSchema(caps: SettingsCapabilities) {
       anyOf: [{ type: 'string', enum: ['priority'] }, { type: 'null' }],
     };
   }
+  if (caps.collaborationMode) {
+    properties.collaborationMode = {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['plan', 'default'] },
+        settings: {
+          type: 'object',
+          properties: {
+            model: { type: 'string', minLength: 1 },
+            reasoning_effort: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] },
+            developer_instructions: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          },
+          required: ['model'],
+          additionalProperties: false,
+        },
+      },
+      required: ['mode', 'settings'],
+      additionalProperties: false,
+    };
+  }
   return {
     type: 'object',
     properties,
@@ -83,6 +123,20 @@ const appliedSettings = z.object({
   approvalPolicy: z.unknown().optional(),
   approvalsReviewer: z.unknown().optional(),
   serviceTier: z.string().nullable().optional(),
+  collaborationMode: z
+    .object({
+      mode: z.string(),
+      settings: z
+        .object({
+          model: z.string(),
+          reasoning_effort: z.string().nullable().optional(),
+          developer_instructions: z.string().nullable().optional(),
+        })
+        .passthrough(),
+    })
+    .passthrough()
+    .nullable()
+    .optional(),
 });
 const descendantPage = z.object({
   data: z.array(
@@ -111,6 +165,7 @@ export class LocalPermissions {
       permissions: true,
       approvalsReviewer: true,
       serviceTier: true,
+      collaborationMode: true,
     },
   ) {
     const parsed = settingsRequest.safeParse(params);
@@ -122,7 +177,8 @@ export class LocalPermissions {
       ((settings.permissions !== undefined || settings.approvalPolicy !== undefined) &&
         !caps.permissions) ||
       (settings.approvalsReviewer !== undefined && !caps.approvalsReviewer) ||
-      (settings.serviceTier !== undefined && !caps.serviceTier)
+      (settings.serviceTier !== undefined && !caps.serviceTier) ||
+      (settings.collaborationMode !== undefined && !caps.collaborationMode)
     )
       throw new BridgeError('UNSUPPORTED_FALLBACK_SETTINGS');
     const id = target.conversationId;
@@ -377,6 +433,52 @@ export class LocalPermissions {
             },
           });
         checked.serviceTier = actualTier;
+      }
+      if (selection.collaborationMode !== undefined) {
+        const expected = selection.collaborationMode;
+        const actual = read.collaborationMode ?? null;
+        const actualEffort = actual?.settings.reasoning_effort ?? null;
+        const effortOk =
+          expected.settings.reasoning_effort === undefined ||
+          actualEffort === expected.settings.reasoning_effort;
+        const instructionsOk =
+          typeof expected.settings.developer_instructions !== 'string' ||
+          actual?.settings.developer_instructions === expected.settings.developer_instructions;
+        if (
+          !actual ||
+          actual.mode !== expected.mode ||
+          actual.settings.model !== expected.settings.model ||
+          !effortOk ||
+          !instructionsOk
+        )
+          throw new BridgeError('SETTINGS_NOT_VERIFIED', undefined, {
+            cause: {
+              field: 'collaborationMode',
+              expected,
+              actual: actual
+                ? {
+                    mode: actual.mode,
+                    settings: {
+                      model: actual.settings.model,
+                      reasoning_effort: actualEffort,
+                      ...(typeof expected.settings.developer_instructions === 'string'
+                        ? { developer_instructions_matched: instructionsOk }
+                        : {}),
+                    },
+                  }
+                : null,
+            },
+          });
+        checked.collaborationMode = {
+          mode: actual.mode,
+          settings: {
+            model: actual.settings.model,
+            reasoning_effort: actualEffort,
+            ...(typeof expected.settings.developer_instructions === 'string'
+              ? { developer_instructions: actual.settings.developer_instructions ?? null }
+              : {}),
+          },
+        };
       }
       verified = checked;
     } catch (cause) {
