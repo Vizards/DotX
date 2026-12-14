@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5](https://github.com/Vizards/DotX/compare/v0.1.4...v0.1.5) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** update ws, cross-spawn and wrangler to resolve security advisories ([#28](https://github.com/Vizards/DotX/issues/28)) ([4ac6450](https://github.com/Vizards/DotX/commit/4ac6450d29b405271d5565eed3befe9e4fb3d803))
+* **desktop:** decouple macOS owner process and support native speed/plan mode ([#25](https://github.com/Vizards/DotX/issues/25)) ([7fcc91c](https://github.com/Vizards/DotX/commit/7fcc91c78955223f062e0dc0d735c2b7f33c0f39))
+
 ## [0.1.4](https://github.com/Vizards/DotX/compare/v0.1.3...v0.1.4) (2026-12-03)
 
 
