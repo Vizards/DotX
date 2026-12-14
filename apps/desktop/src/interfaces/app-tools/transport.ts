@@ -45,6 +45,7 @@ class PipeConnection {
   private readonly pending = new Map<string, PendingCall>();
   private readonly ready: Promise<void>;
   private readonly onClose: () => void;
+  private connectTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
   private closeError: unknown;
   constructor(pipe: string, onClose: () => void) {
@@ -52,14 +53,21 @@ class PipeConnection {
     const socket = connectDesktop(pipe);
     this.socket = socket;
     this.ready = new Promise<void>((resolve, reject) => {
-      const onConnect = () => {
+      const clearConnect = () => {
+        if (this.connectTimer) {
+          clearTimeout(this.connectTimer);
+          this.connectTimer = undefined;
+        }
+        socket.off('connect', onConnect);
         socket.off('error', onEarlyError);
         socket.off('close', onEarlyClose);
+      };
+      const onConnect = () => {
+        clearConnect();
         resolve();
       };
       const onEarlyError = (e: unknown) => {
-        socket.off('connect', onConnect);
-        socket.off('close', onEarlyClose);
+        clearConnect();
         const err = new BridgeError(
           'DESKTOP_DISCONNECTED',
           `Desktop pipe error: ${errorCode(e) || 'unknown'}`,
@@ -69,12 +77,17 @@ class PipeConnection {
         reject(err);
       };
       const onEarlyClose = () => {
-        socket.off('connect', onConnect);
-        socket.off('error', onEarlyError);
+        clearConnect();
         const err = new BridgeError('DESKTOP_DISCONNECTED');
         this.teardown(err);
         reject(err);
       };
+      this.connectTimer = setTimeout(() => {
+        clearConnect();
+        const err = new BridgeError('DESKTOP_TIMEOUT', 'Timed out connecting to desktop pipe');
+        this.teardown(err);
+        reject(err);
+      }, DEFAULT_TIMEOUT_MS);
       socket.once('connect', onConnect);
       socket.once('error', onEarlyError);
       socket.once('close', onEarlyClose);
@@ -112,6 +125,10 @@ class PipeConnection {
     if (this.closed) return;
     this.closed = true;
     this.closeError = error;
+    if (this.connectTimer) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = undefined;
+    }
     this.decoder.reset();
     for (const [id, entry] of this.pending) {
       clearTimeout(entry.timer);
@@ -122,16 +139,42 @@ class PipeConnection {
     this.onClose();
   }
   async request(method: string, params: unknown): Promise<unknown> {
-    await this.ready;
+    const deadline = Date.now() + DEFAULT_TIMEOUT_MS;
+    const timeoutError = () =>
+      new BridgeError('DESKTOP_TIMEOUT', `No response to ${method}; reconcile, do not resend`);
+    const connectBudget = deadline - Date.now();
+    if (connectBudget <= 0) throw timeoutError();
+    await new Promise<void>((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        reject(timeoutError());
+      }, connectBudget);
+      this.ready.then(
+        () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        },
+        (error) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
     if (this.closed) throw this.closeError ?? new BridgeError('DESKTOP_DISCONNECTED');
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw timeoutError();
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
-        reject(
-          new BridgeError('DESKTOP_TIMEOUT', `No response to ${method}; reconcile, do not resend`),
-        );
-      }, DEFAULT_TIMEOUT_MS);
+        reject(timeoutError());
+      }, remaining);
       this.pending.set(id, { resolve, reject, timer });
       try {
         const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, method, params }));

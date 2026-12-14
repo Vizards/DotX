@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { createDeviceMcp } from './mcp.ts';
 import { Runtime } from './runtime.ts';
+import { readConfig } from './local/config.ts';
+import { tryLock } from './local/locks.ts';
 import { dataDir, pluginRoot } from './local/paths.ts';
 import { errorCode, errorValue } from '@dotx/shared/errors';
 import packageInfo from '../package.json' with { type: 'json' };
@@ -25,9 +27,10 @@ function isProcessAlive(pid: number) {
 if (ownerMode) {
   const hostPid = Number(process.env.DOTX_HOST_PID);
   let runtime: Runtime | undefined;
+  let dir = '';
   let root = '';
   try {
-    const dir = dataDir();
+    dir = dataDir();
     root = pluginRoot();
     process.chdir(dir);
     runtime = new Runtime(dir, root, { mode: 'owner' });
@@ -65,13 +68,30 @@ if (ownerMode) {
       void stopOwner('plugin_removed');
       return false;
     }
+    const nativeStatus = runtime?.native?.status();
     if (
       process.ppid === 1 &&
-      runtime?.native &&
-      errorCode(runtime.native.status().diagnostic) === 'DESKTOP_DISCONNECTED'
+      nativeStatus &&
+      errorCode(nativeStatus.diagnostic) === 'DESKTOP_DISCONNECTED'
     ) {
       void stopOwner('pipe_unauthorized');
       return false;
+    }
+    if (nativeStatus?.connection.state === 'stopped') {
+      let releaseInstall: (() => void) | null | undefined;
+      try {
+        releaseInstall = tryLock(dir, 'installation.lock');
+        if (releaseInstall) {
+          const latest = readConfig(dir);
+          if (latest?.callerArchived && latest.operationId !== runtime?.config?.operationId) {
+            void stopOwner('reapplied');
+            return false;
+          }
+        }
+      } catch {
+      } finally {
+        releaseInstall?.();
+      }
     }
     return true;
   };
@@ -93,24 +113,43 @@ if (ownerMode) {
   // bound to the Codex app-server host PID, app-wide pipe, and installed plugin root.
   const useDetachedOwner = process.platform === 'darwin' && Boolean(pipe);
   let runtime: Runtime | undefined, initialError: unknown;
+  let pluginDir = '';
   try {
     const dir = dataDir(),
       root = pluginRoot();
+    pluginDir = root;
     process.chdir(dir);
-    const spawnOwner = () => {
-      const entryScript = process.argv[1] || path.join(root, 'connector.mjs');
-      const child = spawn(process.execPath, [entryScript], {
-        cwd: dir,
-        detached: true,
-        stdio: 'ignore',
-        env: {
-          ...process.env,
-          DOTX_OWNER_MODE: '1',
-          DOTX_HOST_PID: String(parent),
-        },
+    const spawnOwner = () =>
+      new Promise<void>((resolve, reject) => {
+        const entryScript = process.argv[1] || path.join(root, 'connector.mjs');
+        const child = spawn(process.execPath, [entryScript], {
+          cwd: dir,
+          detached: true,
+          stdio: 'ignore',
+          env: {
+            ...process.env,
+            DOTX_OWNER_MODE: '1',
+            DOTX_HOST_PID: String(parent),
+          },
+        });
+        let settled = false;
+        const onSpawn = () => {
+          if (settled) return;
+          settled = true;
+          child.off('error', onError);
+          child.on('error', () => {});
+          child.unref();
+          resolve();
+        };
+        const onError = (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          child.off('spawn', onSpawn);
+          reject(error);
+        };
+        child.once('spawn', onSpawn);
+        child.once('error', onError);
       });
-      child.unref();
-    };
     runtime = new Runtime(
       dir,
       root,
@@ -151,7 +190,9 @@ if (ownerMode) {
     // wrappers, so its immediate parent is not a useful host-lifetime signal.
     if (
       process.platform !== 'win32' &&
-      (process.ppid !== parent || (pipe && !fs.existsSync(pipe)))
+      (process.ppid !== parent ||
+        (pipe && !fs.existsSync(pipe)) ||
+        (useDetachedOwner && pluginDir && !fs.existsSync(pluginDir)))
     ) {
       void stop();
       return;

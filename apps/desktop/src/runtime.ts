@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { readConfig, validateConfig, type ReadyConfig } from './local/config.ts';
 import { identity } from './local/identity.ts';
@@ -11,14 +12,14 @@ import packageInfo from '../package.json' with { type: 'json' };
 type OwnerStatus = Partial<ReturnType<ReturnType<typeof startDevice>['status']>>;
 export type RuntimeOptions = {
   mode?: 'inline' | 'proxy' | 'owner';
-  spawnOwner?: () => void;
+  spawnOwner?: () => Promise<void>;
 };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export class Runtime {
   readonly dir: string;
   readonly root: string;
   readonly mode: 'inline' | 'proxy' | 'owner';
-  private readonly spawnOwner?: () => void;
+  private readonly spawnOwner?: () => Promise<void>;
   config: ReadyConfig | null = null;
   role: 'unconfigured' | 'standby' | 'owner' | 'unavailable' = 'unconfigured';
   diagnostic: unknown = { code: 'SETUP_REQUIRED' };
@@ -85,15 +86,35 @@ export class Runtime {
   }
   private async ensureOwner() {
     if (this.stopped || !this.config || !this.spawnOwner) return;
+    let probeLock: (() => void) | null | undefined;
     try {
-      await readOwner(this.dir);
+      probeLock = tryLock(this.dir, 'connector.lock');
+    } catch (error) {
+      this.diagnostic = errorValue(error);
+      this.nextSpawnAt = Date.now() + this.spawnDelay;
+      this.spawnDelay = Math.min(15_000, this.spawnDelay * 2);
+      return;
+    }
+    if (!probeLock) {
       this.spawnDelay = 2000;
       this.nextSpawnAt = 0;
+      this.diagnostic = null;
       return;
-    } catch {}
-    if (this.stopped || Date.now() < this.nextSpawnAt) return;
+    }
+    probeLock();
+    if (this.stopped || !fs.existsSync(this.root) || Date.now() < this.nextSpawnAt) return;
     try {
-      this.spawnOwner();
+      const keys = identity(this.dir);
+      if (keys.keyId !== this.config.keyId) throw new Error('DEVICE_KEY_MISMATCH');
+    } catch (error) {
+      this.diagnostic = errorValue(error);
+      this.role = 'unavailable';
+      this.config = null;
+      return;
+    }
+    try {
+      await this.spawnOwner();
+      this.diagnostic = null;
       this.nextSpawnAt = Date.now() + this.spawnDelay;
       this.spawnDelay = Math.min(15_000, this.spawnDelay * 2);
     } catch (error) {
@@ -140,12 +161,6 @@ export class Runtime {
     }
   }
   async status(): Promise<object> {
-    const entry = {
-      role: this.role,
-      pid: process.pid,
-      version: packageInfo.version,
-      diagnostic: this.diagnostic,
-    };
     let owner: OwnerStatus | null = this.native?.status() ?? null,
       diagnostic = this.diagnostic;
     // An entry loaded before setup can still observe an owner started later.
@@ -158,26 +173,35 @@ export class Runtime {
       try {
         await read();
       } catch (error) {
-        if (this.mode === 'proxy' && this.config && !this.stopped) {
-          await this.start();
+        if (this.mode === 'proxy' && !this.stopped) {
+          if (this.starting) await this.starting;
+          diagnostic = this.diagnostic;
           let lastError: unknown = error;
-          for (let i = 0; i < 6 && !this.stopped; i++) {
-            await sleep(200);
-            try {
-              await read();
-              lastError = null;
-              break;
-            } catch (retryError) {
-              lastError = retryError;
+          if (this.config) {
+            for (let i = 0; i < 6 && !this.stopped; i++) {
+              try {
+                await read();
+                lastError = null;
+                break;
+              } catch (retryError) {
+                lastError = retryError;
+              }
+              if (i < 5) await sleep(200);
             }
           }
-          if (lastError && this.role === 'standby')
+          if (lastError && this.role === 'standby' && !diagnostic)
             diagnostic = { code: 'OWNER_STATUS_UNAVAILABLE', cause: errorValue(lastError) };
         } else if (this.role === 'standby') {
           diagnostic = { code: 'OWNER_STATUS_UNAVAILABLE', cause: errorValue(error) };
         }
       }
     }
+    const entry = {
+      role: this.role,
+      pid: process.pid,
+      version: packageInfo.version,
+      diagnostic: this.diagnostic,
+    };
     return {
       entry,
       data_dir: this.dir,
