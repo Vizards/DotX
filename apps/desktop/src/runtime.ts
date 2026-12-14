@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readConfig, validateConfig, type ReadyConfig } from './local/config.ts';
+import { readConfig, readConfigStamp, validateConfig, type ReadyConfig } from './local/config.ts';
 import { identity } from './local/identity.ts';
 import { initializeDataDir } from './local/files.ts';
 import { tryLock } from './local/locks.ts';
@@ -21,6 +21,7 @@ export class Runtime {
   readonly mode: 'inline' | 'proxy' | 'owner';
   private readonly spawnOwner?: () => Promise<void>;
   config: ReadyConfig | null = null;
+  configStamp: string | null = null;
   role: 'unconfigured' | 'standby' | 'owner' | 'unavailable' = 'unconfigured';
   diagnostic: unknown = { code: 'SETUP_REQUIRED' };
   native: ReturnType<typeof startDevice> | undefined;
@@ -59,6 +60,7 @@ export class Runtime {
         validateConfig(config);
         if (!config.callerArchived) throw new Error('DEVICE_SETUP_INCOMPLETE');
         this.config = config;
+        this.configStamp = readConfigStamp(this.dir);
         this.role = 'standby';
         this.diagnostic = null;
       } else {

@@ -24,6 +24,16 @@ export function readConfig(dir: string) {
   const file = path.join(dir, 'config.json');
   return fs.existsSync(file) ? configSchema.parse(readJson(file)) : null;
 }
+export function readConfigStamp(dir: string) {
+  const file = path.join(dir, 'config.json');
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
 export function validateConfig(config: DeviceConfig): asserts config is ReadyConfig {
   configSchema.parse(config);
   if (!config.callerThreadId || !config.codexHome) throw new Error('DEVICE_SETUP_INCOMPLETE');

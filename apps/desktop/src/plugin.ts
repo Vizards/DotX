@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { createDeviceMcp } from './mcp.ts';
 import { Runtime } from './runtime.ts';
-import { readConfig } from './local/config.ts';
+import { readConfig, readConfigStamp } from './local/config.ts';
 import { tryLock } from './local/locks.ts';
 import { dataDir, pluginRoot } from './local/paths.ts';
 import { errorCode, errorValue } from '@dotx/shared/errors';
@@ -83,7 +83,14 @@ if (ownerMode) {
         releaseInstall = tryLock(dir, 'installation.lock');
         if (releaseInstall) {
           const latest = readConfig(dir);
-          if (latest?.callerArchived && latest.operationId !== runtime?.config?.operationId) {
+          const latestStamp = readConfigStamp(dir);
+          if (
+            latest?.callerArchived &&
+            (latest.operationId !== runtime?.config?.operationId ||
+              (latestStamp !== null &&
+                runtime?.configStamp !== null &&
+                latestStamp !== runtime?.configStamp))
+          ) {
             void stopOwner('reapplied');
             return false;
           }
