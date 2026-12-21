@@ -375,6 +375,8 @@ test('events deliver without replay, preserve filters and retry only while autho
   const baseline = [
     notice('turn/completed'),
     notice('item/plan/requestImplementation', { interface: 'client_coordination' }),
+    notice('request_user_input_async', { interface: 'client_coordination' }),
+    notice('send_message_to_user_async', { interface: 'client_coordination' }),
     notice('example/question', { kind: 'server_request' }),
     notice('example/lifecycle', { kind: 'lifecycle' }),
   ];

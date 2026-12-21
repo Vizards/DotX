@@ -5,7 +5,7 @@ import { canonical, type NativeEvent } from '@dotx/shared/wire/commands';
 import type { EventBuffer } from '../../events/buffer.ts';
 import type { NativeClient } from '../app-tools/transport.ts';
 import { targetKey, type FollowTarget } from './follows.ts';
-import { asyncMethod, asyncQuestionKey } from './interactions.ts';
+import { asyncNotification, asyncNotificationKey, type AsyncNotification } from './interactions.ts';
 import { readLocal, rpc, type Server } from './local-thread.ts';
 
 type Snapshot = Awaited<ReturnType<typeof readLocal>>;
@@ -27,6 +27,7 @@ const itemPage = z.object({
         type: z.string(),
         delivery: z.string().nullish(),
         questions: z.array(z.unknown()).nullish(),
+        text: z.string().nullish(),
       }),
     }),
   ),
@@ -169,7 +170,7 @@ export class LocalFollows {
       throw new BridgeError('FOLLOW_TURN_GAP');
     for (const turn of [...read.turns].reverse()) {
       const old = prev?.turns.find((t) => t.id === turn.id);
-      // A first snapshot includes questions on the running turn only. On subsequent
+      // A first snapshot includes async notices on the running turn only. On subsequent
       // reads, scan even a new turn that both started and ended between observations.
       if (turn.status !== 'inProgress' && !(prev && (!old || old.status === 'inProgress')))
         continue;
@@ -178,7 +179,7 @@ export class LocalFollows {
       const head = s.heads.get(turn.id);
       let cursor: string | null = null,
         newest: string | undefined;
-      const questions: { id: string; questions: unknown[] }[] = [];
+      const notices: AsyncNotification[] = [];
       for (let pages = 0; ; pages++) {
         if (!live()) throw new BridgeError('FOLLOW_ENDED');
         if (pages === 32) throw new BridgeError('FOLLOW_ITEM_GAP');
@@ -197,13 +198,8 @@ export class LocalFollows {
         newest ??= page.data[0]?.item.id;
         let matched = false;
         for (const { item } of page.data) {
-          if (
-            item.type === 'agentMessage' &&
-            item.delivery === 'async' &&
-            item.questions?.length &&
-            !seen.has(item.id)
-          )
-            questions.push({ id: item.id, questions: item.questions });
+          const notice = asyncNotification(item);
+          if (notice && !seen.has(canonical([notice.method, notice.id]))) notices.push(notice);
           if (item.id === head) {
             matched = true;
             break;
@@ -214,19 +210,20 @@ export class LocalFollows {
       }
       if (!live()) throw new BridgeError('FOLLOW_ENDED');
       if (newest) s.heads.set(turn.id, newest);
-      for (const item of questions.reverse()) {
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
-        const key = asyncQuestionKey(s.target, turn.id, item.id);
+      for (const notice of notices.reverse()) {
+        const localKey = canonical([notice.method, notice.id]);
+        if (seen.has(localKey)) continue;
+        seen.add(localKey);
+        const key = asyncNotificationKey(s.target, turn.id, notice.method, notice.id);
         if (
           this.options.events.rows.some(
             (e) => e.runtime_id === this.runtimeId && e.interaction_key === key,
           )
         )
           continue;
-        const params = { ...s.target, turnId: turn.id, questions: item.questions };
-        this.emit('notification', asyncMethod, params, {
-          native: { method: asyncMethod, id: item.id, params },
+        const params = { ...s.target, turnId: turn.id, ...notice.params };
+        this.emit('notification', notice.method, params, {
+          native: { method: notice.method, id: notice.id, params },
           interaction_key: key,
         });
       }

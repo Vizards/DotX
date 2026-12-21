@@ -22,12 +22,34 @@ export const responseMethods: Record<string, string> = {
   'mcpServer/elicitation/request': 'thread-follower-submit-mcp-server-elicitation-response',
 };
 export const asyncMethod = 'request_user_input_async';
+export const asyncMessageMethod = 'send_message_to_user_async';
 export const planMethod = 'item/plan/requestImplementation';
-function* asyncQuestions(state: WireMessage) {
+export interface AsyncNotification {
+  id: string;
+  method: typeof asyncMethod | typeof asyncMessageMethod;
+  params: { questions: unknown[] } | { text: string };
+}
+export function asyncNotification(item: {
+  id?: unknown;
+  type?: unknown;
+  delivery?: unknown;
+  questions?: unknown[] | null;
+  text?: unknown;
+}): AsyncNotification | null {
+  if (typeof item.id !== 'string' || item.type !== 'agentMessage' || item.delivery !== 'async')
+    return null;
+  if (Array.isArray(item.questions) && item.questions.length > 0)
+    return { id: item.id, method: asyncMethod, params: { questions: item.questions } };
+  if (typeof item.text === 'string' && item.text.trim().length > 0)
+    return { id: item.id, method: asyncMessageMethod, params: { text: item.text } };
+  return null;
+}
+function* asyncNotices(state: WireMessage) {
   for (const turn of turns(state))
-    for (const item of turn.items ?? [])
-      if (item.type === 'agentMessage' && item.delivery === 'async' && item.questions?.length)
-        yield { turnId: turn.turnId, item };
+    for (const item of turn.items ?? []) {
+      const notice = asyncNotification(item);
+      if (notice) yield { turnId: turn.turnId, notice };
+    }
 }
 export interface Interaction extends FollowTarget {
   key: string;
@@ -42,8 +64,12 @@ export interface Interaction extends FollowTarget {
   diagnostic?: NativeEvent['response_diagnostic'];
 }
 const identity = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
-export const asyncQuestionKey = (target: FollowTarget, turnId: string, itemId: string) =>
-  identity([target.hostId, target.conversationId, turnId, asyncMethod, itemId]);
+export const asyncNotificationKey = (
+  target: FollowTarget,
+  turnId: string,
+  method: string,
+  itemId: string,
+) => identity([target.hostId, target.conversationId, turnId, method, itemId]);
 export class Interactions {
   readonly following: Follows;
   readonly options: { events: EventBuffer; nativeCatalog: Method[] };
@@ -169,19 +195,22 @@ export class Interactions {
         diagnostic,
       });
     }
-    // PRIVATE MESSAGE SHAPE: async questions live in agentMessage.delivery/questions,
-    // outside requests[]. Recheck this extractor after desktop changes or notices may vanish.
-    // Seeing an old question is not evidence it is unanswered; keep no per-question answer state.
-    // Compare against the native snapshot already needed for patches. Old history must not
-    // become a new question when its notification falls out of the bounded event buffer.
+    // PRIVATE MESSAGE SHAPE: async questions and messages live in agentMessage
+    // delivery/questions/text, outside requests[]. Recheck this extractor after
+    // desktop changes or notices may vanish. Seeing an old async item is not
+    // evidence it is unanswered; keep no per-item answer state. Compare against
+    // the native snapshot already needed for patches so old history does not
+    // re-emit when its notification falls out of the bounded event buffer.
     const seen = new Set(
-      [...asyncQuestions(previous ?? {})].map(({ turnId, item }) => canonical([turnId, item.id])),
+      [...asyncNotices(previous ?? {})].map(({ turnId, notice }) =>
+        canonical([turnId, notice.method, notice.id]),
+      ),
     );
-    for (const { turnId, item } of asyncQuestions(s)) {
-      const localKey = canonical([turnId, item.id]);
+    for (const { turnId, notice } of asyncNotices(s)) {
+      const localKey = canonical([turnId, notice.method, notice.id]);
       if (seen.has(localKey)) continue;
       seen.add(localKey);
-      const key = asyncQuestionKey(f, turnId, item.id);
+      const key = asyncNotificationKey(f, turnId, notice.method, notice.id);
       if (
         this.options.events.rows.some(
           (event) => event.runtime_id === this.runtimeId && event.interaction_key === key,
@@ -190,9 +219,9 @@ export class Interactions {
         continue;
       this.emit(
         {
-          id: item.id,
-          method: asyncMethod,
-          params: { ...fTarget(f), turnId, questions: item.questions },
+          id: notice.id,
+          method: notice.method,
+          params: { ...fTarget(f), turnId, ...notice.params },
         },
         'notification',
         { interaction_key: key },
