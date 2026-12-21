@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6](https://github.com/Vizards/DotX/compare/v0.1.5...v0.1.6) (2026-12-21)
+
+
+### Bug Fixes
+
+* capture async user message notifications ([#30](https://github.com/Vizards/DotX/issues/30)) ([e2257ff](https://github.com/Vizards/DotX/commit/e2257ff1b9fa2dfea56fbb47489240c36ae7c879))
+
 ## [0.1.5](https://github.com/Vizards/DotX/compare/v0.1.4...v0.1.5) (2026-12-14)
 
 
