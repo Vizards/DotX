@@ -10,7 +10,13 @@ import {
   type FollowState,
   type FollowTarget,
 } from './follows.ts';
-import { Interactions, responseMethods, planMethod, asyncMethod } from './interactions.ts';
+import {
+  Interactions,
+  responseMethods,
+  planMethod,
+  asyncMethod,
+  asyncMessageMethod,
+} from './interactions.ts';
 
 import { LocalFollows, type LocalOptions } from './local-follows.ts';
 import type { LocalCapabilities } from './local-thread.ts';
@@ -119,7 +125,7 @@ export class CoordinationAdapter implements Adapter {
               'following',
             ]),
             description:
-              'Local fallback. Follow an original desktop chat for turn status and async Ask notifications. Unfollow when finished. No blocking request handles or live permission snapshot.',
+              'Local fallback. Follow an original desktop chat for turn status and async question/message notifications. Unfollow when finished. No blocking request handles or live permission snapshot.',
           },
           {
             name: asyncMethod,
@@ -127,6 +133,13 @@ export class CoordinationAdapter implements Adapter {
             input_schema: { type: 'object' },
             description:
               'Reply in the original chat using app_tools/codex_app.send_message_to_thread with the question context and native tracking.',
+          },
+          {
+            name: asyncMessageMethod,
+            kind: 'notification',
+            input_schema: { type: 'object' },
+            description:
+              'Async message or reminder from the desktop without structured questions. Inspect text and current turn; relay any requested user action or reply in the original chat using app_tools/codex_app.send_message_to_thread with native tracking when needed.',
           },
           {
             name: 'thread-stream-state-changed',
@@ -214,11 +227,18 @@ export class CoordinationAdapter implements Adapter {
           'Async questions from the desktop. Reply with an ordinary app_tools send_message_to_thread message, not respond. Include enough question context; the original turn may already have ended. No per-question answer state is maintained.',
       },
       {
+        name: asyncMessageMethod,
+        kind: 'notification',
+        input_schema: { type: 'object' },
+        description:
+          'Async message or reminder from the desktop without structured questions. Inspect text and current turn; do not use respond. Relay any requested user action or send an ordinary app_tools send_message_to_thread reply only when needed.',
+      },
+      {
         name: 'thread-stream-state-changed',
         kind: 'notification',
         input_schema: { type: 'object' },
         description:
-          'Thread runtime and turn IDs/status changed. Settings are read on demand with following=true; content through app_tools. Approvals and blocking inputs are server_request events; async questions are notifications.',
+          'Thread runtime and turn IDs/status changed. Settings are read on demand with following=true; content through app_tools. Approvals and blocking inputs are server_request events; async questions and messages are notifications.',
       },
       {
         name: 'interaction/updated',

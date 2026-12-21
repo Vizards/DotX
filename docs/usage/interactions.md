@@ -13,7 +13,7 @@ Use MCP Events through the host's `events/subscribe` support on this endpoint. T
 5. Wait for notifications while the subscription is active. Deduplicate `eventId`, then read current state using `get_request` or `read_events` with the notification's `read_cursor`. Do not continuously poll or treat notification delivery as task completion.
 6. [Answer the actual interaction](answers.md), then return to observation. On confirmed completion, read [the result](results.md) and stop any monitoring task you created in the Personal Agent.
 
-When discovery reports `LOCAL_COORDINATION_FALLBACK`, follow on the computer running the chat. DotX checks explicitly followed chats for native async question items. The first read includes questions from the current running turn. Finished historical turns are skipped. When you finish observing, call `thread-stream-following-changed` with `following=false` to stop the local follow.
+When discovery reports `LOCAL_COORDINATION_FALLBACK`, follow on the computer running the chat. DotX checks explicitly followed chats for native async question and message items. The first read includes async notices from the current running turn. Finished historical turns are skipped. When you finish observing, call `thread-stream-following-changed` with `following=false` to stop the local follow.
 
 For example, the `arguments` object for a pre-dispatch `gateway.native.event` subscription is:
 
@@ -31,7 +31,7 @@ Use a real selected device and the exact ID reserved for the subsequent send. Th
 1. Read the exact thread, turn and host identity and its current state. If the turn has ended, read its result instead.
 2. Follow the target for current desktop interactions.
 3. Subscribe to `gateway.native.event` with `connection_id`, `thread_id` and `turn_id`. Include `host_id` for a non-local host. Omit `request_id`.
-4. An async Ask may already have arrived when the follow started. Read the current runtime’s `read_events` for matching chat and turn IDs, paging if needed. Deduplicate it against incoming notifications by `interaction_key`.
+4. An async question or message may already have arrived when the follow started. Read the current runtime’s `read_events` for matching chat and turn IDs, paging if needed. Deduplicate it against incoming notifications by `interaction_key`.
 
 Example `arguments` for a local turn:
 
@@ -43,7 +43,7 @@ Example `arguments` for a local turn:
 }
 ```
 
-Do not combine the request-ID and exact-turn scopes. Both native-event scopes allow optional `interface`, `methods` and `kinds` filters. Omit `kinds`, or include `notification` as well as `server_request`, to receive async questions. Read the current event catalog for other filters and defaults. Another turn needs a new subscription; DotX does not automatically monitor future turns.
+Do not combine the request-ID and exact-turn scopes. Both native-event scopes allow optional `interface`, `methods` and `kinds` filters. Omit `kinds`, or include `notification` as well as `server_request`, to receive async questions and messages. Read the current event catalog for other filters and defaults. Another turn needs a new subscription; DotX does not automatically monitor future turns.
 
 ## Renew or finish observation
 

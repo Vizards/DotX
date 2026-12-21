@@ -54,7 +54,7 @@ export const eventCatalog = [
   {
     name: 'gateway.native.event',
     description:
-      'Native events for one turn. Choose exactly one scope: request_id before a tracked send (omit host_id, thread_id and turn_id), or thread_id and turn_id for an existing desktop turn (omit request_id; optional host_id defaults to local). Follow the target through client_coordination. Ends automatically on that turn ending, regardless of method/kind filters; later turns need a new subscription. Defaults to questions, lifecycle and turn/interaction changes; explicit methods/kinds select other emitted events. Read read_events(read_cursor); only server_request accepts respond. Best effort, no replay. Re-establish native follows explicitly after a gap.',
+      'Native events for one turn. Choose exactly one scope: request_id before a tracked send (omit host_id, thread_id and turn_id), or thread_id and turn_id for an existing desktop turn (omit request_id; optional host_id defaults to local). Follow the target through client_coordination. Ends automatically on that turn ending, regardless of method/kind filters; later turns need a new subscription. Defaults to async messages, questions, lifecycle and turn/interaction changes; explicit methods/kinds select other emitted events. Read read_events(read_cursor); only server_request accepts respond. Best effort, no replay. Re-establish native follows explicitly after a gap.',
     delivery: ['webhook'],
     inputSchema: z.toJSONSchema(nativeFilter),
     payloadSchema: z.toJSONSchema(noticeData),
@@ -83,6 +83,7 @@ export function matchesEvent(name: Notice['name'], args: Record<string, unknown>
     [
       'item/plan/requestImplementation',
       'request_user_input_async',
+      'send_message_to_user_async',
       'thread-stream-state-changed',
       'interaction/updated',
       'turn/completed',
